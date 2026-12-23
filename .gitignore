@@ -9,3 +9,6 @@ local.db-*
 .env.local
 .superpowers/
 dataset/*.zip
+next-env.d.ts
+tsconfig.tsbuildinfo
+eval-results.json
