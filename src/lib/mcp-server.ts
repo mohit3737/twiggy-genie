@@ -68,7 +68,7 @@ export function createTwiggyMcpServer(userId: string): McpServer {
       inputSchema: {
         restaurant_id: z.string().describe("Restaurant ID, e.g. R001"),
         veg_only: z.boolean().optional(),
-        max_spice_level: z.number().int().min(1).max(5).optional(),
+        max_spice_level: z.number().int().min(0).max(5).optional(),
         max_price: z.number().optional(),
       },
     },

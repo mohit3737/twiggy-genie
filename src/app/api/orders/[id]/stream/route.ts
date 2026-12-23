@@ -1,5 +1,6 @@
 import { resolveUserFromRequest } from "@/lib/auth";
 import { trackOrder } from "@/lib/commerce";
+import { GuardrailError } from "@/lib/guardrails";
 
 export async function GET(
   req: Request,
@@ -11,20 +12,49 @@ export async function GET(
   }
   const { id } = await context.params;
 
+  try {
+    await trackOrder(user.id, id);
+  } catch (err) {
+    if (err instanceof GuardrailError && err.code === "ORDER_NOT_FOUND") {
+      return new Response(JSON.stringify({ error: err.message }), {
+        status: 404,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    return new Response("Failed to track order", { status: 500 });
+  }
+
   const encoder = new TextEncoder();
   let closed = false;
 
   const stream = new ReadableStream({
     async start(controller) {
+      const safeClose = () => {
+        if (!closed) {
+          closed = true;
+          try {
+            controller.close();
+          } catch {
+            // already closed
+          }
+        }
+      };
+
+      req.signal.addEventListener("abort", safeClose);
+
       const push = (data: unknown) => {
         if (closed) return;
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        try {
+          controller.enqueue(encoder.encode(`data: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          safeClose();
+        }
       };
 
       try {
         let lastStatus = "";
         for (let i = 0; i < 40; i++) {
-          if (closed) break;
+          if (closed || req.signal.aborted) break;
           const status = await trackOrder(user.id, id);
           if (status.status !== lastStatus) {
             push(status);
@@ -38,10 +68,7 @@ export async function GET(
       } catch (err) {
         push({ error: err instanceof Error ? err.message : "Track error" });
       } finally {
-        if (!closed) {
-          closed = true;
-          controller.close();
-        }
+        safeClose();
       }
     },
     cancel() {

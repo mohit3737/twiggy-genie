@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { z } from "zod";
 import { resolveUserFromRequest } from "@/lib/auth";
 import {
   addToCart,
@@ -37,16 +38,31 @@ export async function POST(req: Request) {
   }
 }
 
+const PatchCartSchema = z.object({
+  dish_id: z.string().min(1),
+  quantity: z.number().int().min(0).max(50),
+});
+
 export async function PATCH(req: Request) {
   const user = await resolveUserFromRequest(req);
   if (!user) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-  const body = await req.json();
-  const cart = await updateCartItemQuantity(
-    user.id,
-    String(body.dish_id),
-    Number(body.quantity)
-  );
-  return NextResponse.json(cart);
+  try {
+    const parsed = PatchCartSchema.safeParse(await req.json());
+    if (!parsed.success) {
+      return NextResponse.json(
+        { error: "Invalid cart update payload", issues: parsed.error.issues },
+        { status: 400 }
+      );
+    }
+    const cart = await updateCartItemQuantity(
+      user.id,
+      parsed.data.dish_id,
+      parsed.data.quantity
+    );
+    return NextResponse.json(cart);
+  } catch {
+    return NextResponse.json({ error: "Invalid request body" }, { status: 400 });
+  }
 }
 
 export async function DELETE(req: Request) {

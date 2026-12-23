@@ -14,29 +14,28 @@ export default function HomePage() {
   const [groupBanner, setGroupBanner] = useState<string | null>(null);
 
   const refreshData = useCallback(async () => {
-    const [meRes, cartRes, ordRes] = await Promise.all([
-      fetch("/api/auth/me"),
-      fetch("/api/cart"),
-      fetch("/api/orders"),
-    ]);
+    const meRes = await fetch("/api/auth/me");
     if (meRes.ok) {
       const d = await meRes.json();
       setUser(d.user);
     }
+
+    const [cartRes, ordRes] = await Promise.all([
+      fetch("/api/cart"),
+      fetch("/api/orders"),
+    ]);
     if (cartRes.ok) {
       setCart(await cartRes.json());
     }
     if (ordRes.ok) {
       const d = await ordRes.json();
       setPastOrders(d.orders || []);
-      if (d.orders?.length > 0 && !activeOrder) {
-        const latest = d.orders[0];
-        if (latest.status !== "DELIVERED" && latest.status !== "CANCELLED") {
-          setActiveOrder(latest);
-        }
+      const latest = d.orders?.[0];
+      if (latest && latest.status !== "DELIVERED" && latest.status !== "CANCELLED") {
+        setActiveOrder((prev) => prev ?? latest);
       }
     }
-  }, [activeOrder]);
+  }, []);
 
   useEffect(() => {
     refreshData();
@@ -81,7 +80,13 @@ export default function HomePage() {
             user={user}
             pastOrders={pastOrders}
             onProfileChange={(u) => {
-              setUser(u);
+              setUser((prev) => {
+                if (prev && prev.id !== u.id) {
+                  setActiveOrder(null);
+                  setGroupBanner(null);
+                }
+                return u;
+              });
               refreshData();
             }}
             onReorderPrompt={(txt) => setExternalPrompt(txt)}

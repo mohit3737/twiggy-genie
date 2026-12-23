@@ -8,9 +8,10 @@ import {
   previewOrder,
   searchRestaurants,
   trackOrder,
+  updateCartItemQuantity,
   viewCart,
 } from "./commerce";
-import { GuardrailError } from "./guardrails";
+import { GuardrailError, sanitizeUntrustedText } from "./guardrails";
 
 function wrapTool<TArgs>(fn: (args: TArgs) => Promise<unknown>) {
   return async (args: TArgs) => {
@@ -48,7 +49,7 @@ export function createGenieTools(userId: string) {
       parameters: z.object({
         restaurant_id: z.string(),
         veg_only: z.boolean().optional(),
-        max_spice_level: z.number().int().min(1).max(5).optional(),
+        max_spice_level: z.number().int().min(0).max(5).optional(),
         max_price: z.number().optional(),
       }),
       execute: wrapTool((args) => getMenu(userId, args)),
@@ -63,6 +64,18 @@ export function createGenieTools(userId: string) {
         replace_cart: z.boolean().optional(),
       }),
       execute: wrapTool((args) => addToCart(userId, args)),
+    }),
+
+    update_cart_item: tool({
+      description:
+        "Update quantity of a dish already in the cart (set quantity to 0 to remove it). Use for swaps or multi-turn edits like 'make it two'.",
+      parameters: z.object({
+        dish_id: z.string(),
+        quantity: z.number().int().min(0).max(50),
+      }),
+      execute: wrapTool((args) =>
+        updateCartItemQuantity(userId, args.dish_id, args.quantity)
+      ),
     }),
 
     view_cart: tool({
@@ -126,7 +139,9 @@ export function buildGenieSystemPrompt(params: {
           .slice(0, 3)
           .map(
             (o) =>
-              `- ${o.restaurant_name}: ${o.items.map((i) => `${i.quantity}x ${i.name}`).join(", ")}`
+              `- ${sanitizeUntrustedText(o.restaurant_name)}: ${o.items
+                .map((i) => `${i.quantity}x ${sanitizeUntrustedText(i.name)}`)
+                .join(", ")}`
           )
           .join("\n")
       : "No past orders yet.";

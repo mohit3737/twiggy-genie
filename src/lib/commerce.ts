@@ -19,6 +19,7 @@ import {
   assertNoAllergens,
   assertRestaurantOpen,
   GuardrailError,
+  normalizeAllergen,
   sanitizeUntrustedText,
 } from "./guardrails";
 
@@ -86,6 +87,13 @@ export interface SearchRestaurantsParams {
   include_closed?: boolean;
 }
 
+const DIET_STRICTNESS: Record<"jain" | "veg" | "eggetarian" | "nonveg", number> = {
+  jain: 3,
+  veg: 2,
+  eggetarian: 1,
+  nonveg: 0,
+};
+
 export async function searchRestaurants(
   userId: string,
   params: SearchRestaurantsParams = {}
@@ -93,8 +101,12 @@ export async function searchRestaurants(
   const user = await getUserOrThrow(userId);
   const coords = getUserCoords(user);
   const targetCity = (params.city || user.city).trim().toLowerCase();
-  const effectiveDiet = params.diet ?? (params.veg_only ? "veg" : user.diet);
-  const userAllergens = parseAllergens(user.allergensJson);
+  const requestedDiet = params.diet ?? (params.veg_only ? "veg" : user.diet);
+  const effectiveDiet =
+    DIET_STRICTNESS[requestedDiet] > DIET_STRICTNESS[user.diet]
+      ? requestedDiet
+      : user.diet;
+  const userAllergens = parseAllergens(user.allergensJson).map(normalizeAllergen);
 
   const allRests = await db.select().from(restaurants);
   const allDishes = await db.select().from(dishes);
@@ -128,12 +140,8 @@ export async function searchRestaurants(
       if (effectiveDiet === "veg" && d.vegType !== "veg") return false;
       if (effectiveDiet === "eggetarian" && d.vegType === "nonveg") return false;
 
-      const dAllergens = parseAllergens(d.allergensJson);
-      if (
-        dAllergens.some((a) =>
-          userAllergens.some((ua) => ua.toLowerCase() === a.toLowerCase())
-        )
-      ) {
+      const dAllergens = parseAllergens(d.allergensJson).map(normalizeAllergen);
+      if (dAllergens.some((a) => userAllergens.includes(a))) {
         return false;
       }
       if (params.max_price !== undefined && d.price > params.max_price) {
@@ -186,7 +194,7 @@ export interface GetMenuParams {
 export async function getMenu(userId: string, params: GetMenuParams) {
   const user = await getUserOrThrow(userId);
   const coords = getUserCoords(user);
-  const userAllergens = parseAllergens(user.allergensJson);
+  const userAllergens = parseAllergens(user.allergensJson).map(normalizeAllergen);
 
   const [rest] = await db
     .select()
@@ -220,9 +228,9 @@ export async function getMenu(userId: string, params: GetMenuParams) {
     })
     .map((d) => {
       const dishAllergens = parseAllergens(d.allergensJson);
-      const hasUserAllergen = dishAllergens.some((a) =>
-        userAllergens.some((ua) => ua.toLowerCase() === a.toLowerCase())
-      );
+      const hasUserAllergen = dishAllergens
+        .map(normalizeAllergen)
+        .some((a) => userAllergens.includes(a));
       let dietCompatible = true;
       if (user.diet === "jain" && (d.vegType !== "veg" || !d.jainFriendly)) {
         dietCompatible = false;
@@ -611,46 +619,72 @@ export async function placeOrder(
     });
   }
 
-  if (preview.requiresHighValueConfirm && !params.high_value_confirmed) {
-    throw new GuardrailError(
-      "HIGH_VALUE_CONFIRMATION_REQUIRED",
-      `Order total ₹${preview.totalAmount} exceeds ₹${HIGH_VALUE_THRESHOLD}. Explicit high_value_confirmed: true is required.`,
-      { total_amount: preview.totalAmount }
-    );
+  if (
+    preview.requiresHighValueConfirm ||
+    cartView.total_amount > HIGH_VALUE_THRESHOLD
+  ) {
+    if (!params.high_value_confirmed) {
+      throw new GuardrailError(
+        "HIGH_VALUE_CONFIRMATION_REQUIRED",
+        `Order total ₹${cartView.total_amount} exceeds ₹${HIGH_VALUE_THRESHOLD}. Explicit high_value_confirmed: true is required.`,
+        { total_amount: cartView.total_amount }
+      );
+    }
   }
 
   const orderId = `ord_${crypto.randomUUID().slice(0, 8)}`;
   const placedAt = Date.now();
 
-  await db
-    .update(orderPreviews)
-    .set({ used: true })
-    .where(eq(orderPreviews.confirmationId, preview.confirmationId));
+  await db.transaction(async (tx) => {
+    const consumed = await tx
+      .update(orderPreviews)
+      .set({ used: true })
+      .where(
+        and(
+          eq(orderPreviews.confirmationId, preview.confirmationId),
+          eq(orderPreviews.used, false)
+        )
+      );
 
-  await db.insert(orders).values({
-    id: orderId,
-    userId,
-    restaurantId: rest.id,
-    restaurantName: rest.name,
-    status: "PLACED",
-    totalAmount: cartView.total_amount,
-    etaMinutes: cartView.eta_minutes,
-    deliveryAddress: user.address,
-    placedAt,
-  });
+    if (consumed.rowsAffected !== 1) {
+      throw new GuardrailError(
+        "CONFIRMATION_ALREADY_USED",
+        "This confirmation_id has already been used."
+      );
+    }
 
-  for (const item of cartView.items) {
-    await db.insert(orderItems).values({
-      id: crypto.randomUUID(),
-      orderId,
-      dishId: item.dish_id,
-      dishName: item.name,
-      unitPrice: item.unit_price,
-      quantity: item.quantity,
+    await tx.insert(orders).values({
+      id: orderId,
+      userId,
+      restaurantId: rest.id,
+      restaurantName: rest.name,
+      status: "PLACED",
+      totalAmount: cartView.total_amount,
+      etaMinutes: cartView.eta_minutes,
+      deliveryAddress: user.address,
+      placedAt,
     });
-  }
 
-  await clearCart(userId);
+    for (const item of cartView.items) {
+      await tx.insert(orderItems).values({
+        id: crypto.randomUUID(),
+        orderId,
+        dishId: item.dish_id,
+        dishName: item.name,
+        unitPrice: item.unit_price,
+        quantity: item.quantity,
+      });
+    }
+
+    const [cart] = await tx.select().from(carts).where(eq(carts.userId, userId));
+    if (cart) {
+      await tx.delete(cartItems).where(eq(cartItems.cartId, cart.id));
+      await tx
+        .update(carts)
+        .set({ restaurantId: null, updatedAt: Date.now() })
+        .where(eq(carts.id, cart.id));
+    }
+  });
 
   return {
     order_id: orderId,

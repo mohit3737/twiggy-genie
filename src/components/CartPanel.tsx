@@ -52,12 +52,19 @@ export function CartPanel({
     es.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);
+        if (data.error) {
+          es.close();
+          return;
+        }
         if (data.status) {
           onOrderUpdated(data);
         }
       } catch {
         // ignore parse errors
       }
+    };
+    es.onerror = () => {
+      es.close();
     };
     return () => es.close();
   }, [activeOrder?.order_id, activeOrder?.status]);

@@ -49,7 +49,7 @@ export function GenieChat({
   onClearExternalPrompt: () => void;
   onTurnComplete: () => void;
 }) {
-  const { messages, input, setInput, handleInputChange, handleSubmit, isLoading, append } =
+  const { messages, input, setInput, handleInputChange, handleSubmit, isLoading, append, error } =
     useChat({
       api: "/api/chat",
       onFinish: () => {
@@ -232,6 +232,11 @@ export function GenieChat({
             )}
           </div>
         ))}
+        {error && (
+          <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-xl px-3 py-2">
+            {error.message || "Chat request failed. Check your LLM API key in .env."}
+          </div>
+        )}
         <div ref={scrollRef} />
       </div>
 

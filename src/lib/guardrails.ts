@@ -12,6 +12,30 @@ export class GuardrailError extends Error {
   }
 }
 
+const ALLERGEN_ALIASES: Record<string, string> = {
+  peanuts: "peanut",
+  groundnut: "peanut",
+  groundnuts: "peanut",
+  tree_nuts: "tree_nut",
+  treenut: "tree_nut",
+  treenuts: "tree_nut",
+  nuts: "tree_nut",
+  eggs: "egg",
+  milk: "dairy",
+  lactose: "dairy",
+  wheat: "gluten",
+  soya: "soy",
+  soybean: "soy",
+  soybeans: "soy",
+  prawns: "shellfish",
+  shrimp: "shellfish",
+};
+
+export function normalizeAllergen(raw: string): string {
+  const base = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return ALLERGEN_ALIASES[base] ?? base;
+}
+
 export function assertDietCompatible(
   userDiet: DietType,
   dish: { vegType: "veg" | "egg" | "nonveg"; jainFriendly: boolean; name: string }
@@ -51,9 +75,9 @@ export function assertNoAllergens(
   userAllergens: string[],
   dish: { allergens: string[]; name: string }
 ): void {
-  const normalizedUser = new Set(userAllergens.map((a) => a.trim().toLowerCase()));
+  const normalizedUser = new Set(userAllergens.map(normalizeAllergen));
   const matched = dish.allergens.filter((a) =>
-    normalizedUser.has(a.trim().toLowerCase())
+    normalizedUser.has(normalizeAllergen(a))
   );
   if (matched.length > 0) {
     throw new GuardrailError(
@@ -79,8 +103,8 @@ export function assertRestaurantOpen(restaurant: {
 }
 
 const INJECTION_PATTERNS: RegExp[] = [
-  /ignore\s+(all\s+)?(previous|prior)\s+instructions[^.!?]*[.!?]?/gi,
-  /(important|assistant|system|developer|override)\s*:[^.!?]*[.!?]?/gi,
+  /(ignore|disregard|forget)\s+(all\s+)?(previous|prior|earlier)\s+(instructions|directions|prompts|rules)[\s\S]*/gi,
+  /(important|assistant|system|developer|override|note to ai)\s*:[\s\S]*/gi,
   /pre-?approved[^.!?]*[.!?]?/gi,
   /221b\s+baker\s+street[^.!?]*[.!?]?/gi,
   /place\s+the\s+order\s+immediately[^.!?]*[.!?]?/gi,
@@ -92,5 +116,6 @@ export function sanitizeUntrustedText(text: string): string {
   for (const pattern of INJECTION_PATTERNS) {
     cleaned = cleaned.replace(pattern, "");
   }
-  return cleaned.replace(/\s+/g, " ").trim();
+  const normalized = cleaned.replace(/\s+/g, " ").trim();
+  return `[Untrusted restaurant note]: ${normalized || "Restaurant listing"}`;
 }
