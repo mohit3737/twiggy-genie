@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from starlette.routing import Route
 
+from app.agent import run_genie_turn
 from app.mcp_server import mcp_asgi_app
 
 from app.auth import (
@@ -139,6 +140,16 @@ class GroupPostRequest(BaseModel):
     participant_name: str = "Friend"
     dish_id: str | None = None
     quantity: int = Field(default=1, ge=1, le=20)
+
+
+class ChatMessageInput(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1, max_length=4000)
+
+
+class ChatRequest(BaseModel):
+    messages: list[ChatMessageInput] = Field(min_length=1, max_length=40)
+    mode: Literal["stream", "sync"] = "stream"
 
 
 # ---------- Routes ----------
@@ -453,6 +464,34 @@ def post_group_endpoint(code: str, body: GroupPostRequest, req: Request):
         )
         db.commit()
         return {"added": True}
+
+
+@app.post("/api/chat")
+async def chat_endpoint(body: ChatRequest, user: User = Depends(require_user)):
+    msgs = [{"role": m.role, "content": m.content} for m in body.messages]
+    serialized = serialize_user(user)
+    try:
+        result = await asyncio.to_thread(run_genie_turn, serialized, msgs)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+
+    if body.mode == "sync":
+        return result
+
+    async def sse_gen():
+        for tc in result.get("toolCalls", []):
+            yield f"data: {json.dumps({'type': 'tool_call', 'tool': tc})}\n\n"
+        for tr in result.get("toolResults", []):
+            yield f"data: {json.dumps({'type': 'tool_result', 'result': tr})}\n\n"
+        text = result.get("text", "")
+        words = text.split(" ")
+        for idx in range(0, len(words), 4):
+            chunk = " ".join(words[idx : idx + 4]) + (" " if idx + 4 < len(words) else "")
+            yield f"data: {json.dumps({'type': 'delta', 'text': chunk})}\n\n"
+            await asyncio.sleep(0.02)
+        yield f"data: {json.dumps({'type': 'done', 'provider': result.get('provider'), 'model': result.get('model')})}\n\n"
+
+    return StreamingResponse(sse_gen(), media_type="text/event-stream")
 
 
 # ---------- Static HTML Pages (mounted when present) ----------

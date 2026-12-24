@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Group Order — Twiggy</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 min-h-screen">
+  <main class="max-w-4xl mx-auto p-6 space-y-5">
+    <div class="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap justify-between items-center gap-3">
+      <div>
+        <h1 id="hdr" class="text-lg font-bold">Group Order</h1>
+        <p id="host-info" class="text-xs text-slate-500 mt-1"></p>
+      </div>
+      <button onclick="syncHost()" class="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-semibold">Host: Import Safe Items</button>
+    </div>
+    <div id="msg" class="hidden bg-amber-50 border border-amber-200 text-amber-800 text-xs p-3 rounded-xl"></div>
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        <h2 class="text-sm font-bold">Add Your Dish</h2>
+        <input id="friend-name" placeholder="Your name (e.g. Rohan)" class="w-full border rounded-xl px-3 py-2 text-sm" />
+        <div id="menu-list" class="space-y-2 max-h-96 overflow-y-auto text-xs"></div>
+      </div>
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
+        <h2 class="text-sm font-bold">Group Cart</h2>
+        <div id="group-items" class="space-y-2 text-xs"></div>
+      </div>
+    </div>
+  </main>
+  <script>
+    const code = location.pathname.split("/").pop();
+    async function loadGroup() {
+      const res = await fetch(`/api/group/${code}`);
+      if (!res.ok) { document.getElementById("hdr").textContent = "Group order not found"; return; }
+      const g = await res.json();
+      document.getElementById("hdr").textContent = `Group Order #${g.code} — ${g.restaurant?.name || ""}`;
+      document.getElementById("host-info").textContent = `Host diet: ${g.host_diet} • Allergens: ${g.host_allergens.join(", ") || "None"}`;
+      document.getElementById("menu-list").innerHTML = g.menu.map(d => `
+        <div class="flex justify-between items-center p-2 border rounded-xl">
+          <div><div class="font-semibold">${d.name}</div><div class="text-slate-500">₹${d.price} • ${d.veg_type}</div></div>
+          <button onclick="addItem('${d.id}')" class="px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 font-semibold">+ Add</button>
+        </div>
+      `).join("");
+      document.getElementById("group-items").innerHTML = g.items.map(i => `
+        <div class="p-2.5 rounded-xl bg-slate-50">
+          <div class="flex justify-between font-semibold"><span>${i.participant_name}: ${i.quantity}x ${i.dish_name}</span><span>₹${i.unit_price * i.quantity}</span></div>
+          ${i.host_warning ? `<div class="text-red-600 text-[11px] mt-1">${i.host_warning}</div>` : ""}
+        </div>
+      `).join("") || `<div class="text-slate-400">No items yet.</div>`;
+    }
+    async function addItem(dishId) {
+      const name = document.getElementById("friend-name").value.trim();
+      if (!name) return showMsg("Please enter your name first!");
+      await fetch(`/api/group/${code}`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ action: "add", participant_name: name, dish_id: dishId, quantity: 1 }) });
+      loadGroup();
+    }
+    async function syncHost() {
+      const res = await fetch(`/api/group/${code}`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ action: "sync_to_host" }) });
+      const d = await res.json();
+      if (!res.ok) return showMsg(d.detail || "Only host can import");
+      if (d.skipped?.length) showMsg("Imported safe items. Skipped: " + d.skipped.join("; "));
+      else location.href = "/";
+    }
+    function showMsg(t) { const m = document.getElementById("msg"); m.textContent = t; m.classList.remove("hidden"); }
+    loadGroup();
+  </script>
+</body>
+</html>
