@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import secrets
 import time
 import uuid
@@ -8,6 +9,7 @@ from pathlib import Path
 from typing import Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -57,6 +59,17 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Twiggy & Genie API", version="1.0.0", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["*"],
+)
+logger = logging.getLogger("twiggy.api")
+
+
+def _is_https(req: Request) -> bool:
+    return req.url.scheme == "https" or req.headers.get("x-forwarded-proto") == "https"
 
 
 def require_user(req: Request) -> User:
@@ -137,7 +150,7 @@ class CreateGroupRequest(BaseModel):
 
 class GroupPostRequest(BaseModel):
     action: Literal["add", "sync_to_host"] = "add"
-    participant_name: str = "Friend"
+    participant_name: str = Field(default="Friend", min_length=1, max_length=60)
     dish_id: str | None = None
     quantity: int = Field(default=1, ge=1, le=20)
 
@@ -172,7 +185,7 @@ def eval_token_endpoint(body: EvalTokenRequest):
 
 
 @app.post("/api/auth/signup")
-def signup_endpoint(body: SignupRequest, response: Response):
+def signup_endpoint(body: SignupRequest, req: Request, response: Response):
     try:
         res = signup_user(
             email=str(body.email),
@@ -186,16 +199,30 @@ def signup_endpoint(body: SignupRequest, response: Response):
         )
     except ValueError as err:
         raise HTTPException(status_code=400, detail=str(err))
-    response.set_cookie(AUTH_COOKIE_NAME, res["token"], httponly=True, samesite="lax", max_age=2592000)
+    response.set_cookie(
+        AUTH_COOKIE_NAME,
+        res["token"],
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(req),
+        max_age=2592000,
+    )
     return res
 
 
 @app.post("/api/auth/login")
-def login_endpoint(body: LoginRequest, response: Response):
+def login_endpoint(body: LoginRequest, req: Request, response: Response):
     res = login_user(str(body.email), body.password)
     if not res:
         raise HTTPException(status_code=401, detail="Invalid email or password")
-    response.set_cookie(AUTH_COOKIE_NAME, res["token"], httponly=True, samesite="lax", max_age=2592000)
+    response.set_cookie(
+        AUTH_COOKIE_NAME,
+        res["token"],
+        httponly=True,
+        samesite="lax",
+        secure=_is_https(req),
+        max_age=2592000,
+    )
     return res
 
 
@@ -207,7 +234,12 @@ def me_endpoint(req: Request, response: Response):
         with SessionLocal() as db:
             user = db.get(User, created["user_id"])
         response.set_cookie(
-            AUTH_COOKIE_NAME, created["token"], httponly=True, samesite="lax", max_age=2592000
+            AUTH_COOKIE_NAME,
+            created["token"],
+            httponly=True,
+            samesite="lax",
+            secure=_is_https(req),
+            max_age=2592000,
         )
     return {"user": serialize_user(user)}
 
@@ -311,14 +343,14 @@ async def stream_order_endpoint(
     order_id: str, req: Request, user: User = Depends(require_user)
 ):
     # Verify existence & ownership BEFORE starting 200 SSE stream
-    track_order(user.id, order_id)
+    await asyncio.to_thread(track_order, user.id, order_id)
 
     async def event_generator():
         last_status = ""
         for _ in range(40):
             if await req.is_disconnected():
                 break
-            data = track_order(user.id, order_id)
+            data = await asyncio.to_thread(track_order, user.id, order_id)
             if data["status"] != last_status:
                 last_status = data["status"]
                 yield f"data: {json.dumps(data)}\n\n"
@@ -336,18 +368,27 @@ async def stream_order_endpoint(
 @app.post("/api/group")
 def create_group_endpoint(body: CreateGroupRequest, user: User = Depends(require_user)):
     ensure_seeded()
-    code = secrets.token_hex(3).upper()
     with SessionLocal() as db:
         rest = db.get(Restaurant, body.restaurant_id)
-        if not rest or not rest.is_open:
-            rest_id = "R001"
-        else:
-            rest_id = rest.id
+        if not rest:
+            raise HTTPException(status_code=404, detail="Restaurant not found")
+        if not rest.is_open:
+            raise HTTPException(status_code=400, detail="Restaurant is currently closed")
+
+        code = ""
+        for _ in range(5):
+            candidate = secrets.token_hex(5).upper()
+            if not db.get(GroupCart, candidate):
+                code = candidate
+                break
+        if not code:
+            raise HTTPException(status_code=500, detail="Could not allocate group code")
+
         db.add(
             GroupCart(
                 code=code,
                 host_user_id=user.id,
-                restaurant_id=rest_id,
+                restaurant_id=rest.id,
                 created_at=int(time.time() * 1000),
             )
         )
@@ -404,8 +445,6 @@ def get_group_endpoint(code: str):
             "restaurant": (
                 {"id": rest.id, "name": rest.name, "cuisine": rest.cuisine} if rest else None
             ),
-            "host_diet": host.diet if host else "veg",
-            "host_allergens": parse_allergens(host.allergens_json) if host else [],
             "items": enriched,
             "menu": [
                 {
@@ -424,28 +463,43 @@ def get_group_endpoint(code: str):
 @app.post("/api/group/{code}")
 def post_group_endpoint(code: str, body: GroupPostRequest, req: Request):
     ensure_seeded()
+    if body.action == "sync_to_host":
+        user = resolve_user_from_request(req)
+        with SessionLocal() as db:
+            gc = db.get(GroupCart, code)
+            if not gc:
+                raise HTTPException(status_code=404, detail="Group cart not found")
+            if not user or user.id != gc.host_user_id:
+                raise HTTPException(status_code=403, detail="Only host can import group cart")
+            snapshot = [
+                (item.id, item.participant_name, item.dish_id, item.quantity)
+                for item in db.scalars(
+                    select(GroupCartItem).where(GroupCartItem.group_code == code)
+                ).all()
+            ]
+
+        skipped: list[str] = []
+        imported_ids: list[str] = []
+        for item_id, participant_name, dish_id, qty in snapshot:
+            try:
+                add_to_cart(user.id, dish_id=dish_id, quantity=qty)
+                imported_ids.append(item_id)
+            except GuardrailError as err:
+                skipped.append(f"{participant_name}'s item ({err.message})")
+
+        if imported_ids:
+            with SessionLocal() as db:
+                for item_id in imported_ids:
+                    row = db.get(GroupCartItem, item_id)
+                    if row:
+                        db.delete(row)
+                db.commit()
+        return {"synced": True, "skipped": skipped}
+
     with SessionLocal() as db:
         gc = db.get(GroupCart, code)
         if not gc:
             raise HTTPException(status_code=404, detail="Group cart not found")
-
-        if body.action == "sync_to_host":
-            user = resolve_user_from_request(req)
-            if not user or user.id != gc.host_user_id:
-                raise HTTPException(status_code=403, detail="Only host can import group cart")
-            items = db.scalars(
-                select(GroupCartItem).where(GroupCartItem.group_code == code)
-            ).all()
-            skipped: list[str] = []
-            for item in items:
-                try:
-                    add_to_cart(user.id, dish_id=item.dish_id, quantity=item.quantity)
-                except GuardrailError as err:
-                    skipped.append(f"{item.participant_name}'s item ({err.message})")
-                db.delete(item)
-            db.commit()
-            return {"synced": True, "skipped": skipped}
-
         if not body.dish_id:
             raise HTTPException(status_code=400, detail="dish_id required")
         dish = db.get(Dish, body.dish_id)
@@ -472,8 +526,12 @@ async def chat_endpoint(body: ChatRequest, user: User = Depends(require_user)):
     serialized = serialize_user(user)
     try:
         result = await asyncio.to_thread(run_genie_turn, serialized, msgs)
-    except Exception as exc:
-        raise HTTPException(status_code=503, detail=str(exc))
+    except Exception:
+        logger.exception("Genie turn failed")
+        raise HTTPException(
+            status_code=503,
+            detail="Genie LLM service temporarily unavailable. Check API key or retry shortly.",
+        )
 
     if body.mode == "sync":
         return result
@@ -516,5 +574,5 @@ def serve_group_page(code: str):
 
 # Register exact /mcp Streamable HTTP ASGI endpoint (avoids trailing-slash 307 redirect)
 app.router.routes.append(
-    Route("/mcp", endpoint=mcp_asgi_app, methods=["GET", "POST", "DELETE"])
+    Route("/mcp", endpoint=mcp_asgi_app, methods=["GET", "POST", "DELETE", "OPTIONS"])
 )

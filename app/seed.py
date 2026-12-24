@@ -12,10 +12,13 @@ _seeded = False
 
 
 def resolve_dataset_dir() -> Path:
-    root = Path.cwd()
+    project_root = Path(__file__).resolve().parent.parent
+    cwd = Path.cwd()
     candidates = [
-        root / "dataset" / "1797832421911-twiggy_genie_v1" / "twiggy_genie_v1",
-        root / "dataset",
+        project_root / "dataset" / "1797832421911-twiggy_genie_v1" / "twiggy_genie_v1",
+        project_root / "dataset",
+        cwd / "dataset" / "1797832421911-twiggy_genie_v1" / "twiggy_genie_v1",
+        cwd / "dataset",
     ]
     for path in candidates:
         if (path / "restaurants.json").exists():

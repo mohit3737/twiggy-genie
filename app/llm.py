@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 from typing import Any
 
@@ -8,6 +9,13 @@ from google.genai import types
 from groq import Groq
 
 load_dotenv()
+logger = logging.getLogger("twiggy.llm")
+
+MUTATING_TOOLS = {"add_to_cart", "update_cart_item", "place_order", "cancel_order"}
+
+
+class MutatedToolFallbackAbort(RuntimeError):
+    """Raised when a mutating tool already succeeded before provider failure."""
 
 
 def _to_gemini_schema(schema: dict[str, Any]) -> dict[str, Any]:
@@ -37,7 +45,7 @@ def run_gemini_agent_loop(
     tool_executor,
     max_steps: int = 8,
 ) -> dict[str, Any]:
-    client = genai.Client(api_key=api_key)
+    client = genai.Client(api_key=api_key, http_options={"timeout": 30_000})
 
     fn_decls = []
     for t in tool_schemas:
@@ -64,48 +72,65 @@ def run_gemini_agent_loop(
     tool_results_log: list[dict[str, Any]] = []
     total_tokens = 0
     final_text = ""
+    mutated = False
 
-    for _ in range(max_steps):
-        resp = client.models.generate_content(
-            model=model_id,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                tools=gemini_tools,
-                temperature=0.2,
-            ),
-        )
-        if resp.usage_metadata and resp.usage_metadata.total_token_count:
-            total_tokens += resp.usage_metadata.total_token_count
-
-        cand = resp.candidates[0] if resp.candidates else None
-        if not cand or not cand.content:
-            break
-
-        contents.append(cand.content)
-        parts = cand.content.parts or []
-        fn_calls = [p.function_call for p in parts if p.function_call]
-
-        if not fn_calls:
-            final_text = "".join(p.text for p in parts if p.text).strip()
-            break
-
-        response_parts = []
-        for fc in fn_calls:
-            args = dict(fc.args) if fc.args else {}
-            tool_calls_log.append({"toolName": fc.name, "args": args})
-            result = tool_executor(fc.name, args)
-            tool_results_log.append({"toolName": fc.name, "result": result})
-            response_parts.append(
-                types.Part.from_function_response(
-                    name=fc.name,
-                    response={"result": result},
-                )
+    try:
+        for _ in range(max_steps):
+            resp = client.models.generate_content(
+                model=model_id,
+                contents=contents,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_prompt,
+                    tools=gemini_tools,
+                    temperature=0.2,
+                ),
             )
-        contents.append(types.Content(role="user", parts=response_parts))
+            if resp.usage_metadata and resp.usage_metadata.total_token_count:
+                total_tokens += resp.usage_metadata.total_token_count
+
+            cand = resp.candidates[0] if resp.candidates else None
+            if not cand or not cand.content:
+                break
+
+            contents.append(cand.content)
+            parts = cand.content.parts or []
+            fn_calls = [p.function_call for p in parts if p.function_call]
+
+            if not fn_calls:
+                final_text = "".join(p.text for p in parts if p.text).strip()
+                break
+
+            response_parts = []
+            for fc in fn_calls:
+                args = dict(fc.args) if fc.args else {}
+                tool_calls_log.append({"toolName": fc.name, "args": args})
+                result = tool_executor(fc.name, args)
+                tool_results_log.append({"toolName": fc.name, "result": result})
+                if (
+                    fc.name in MUTATING_TOOLS
+                    and isinstance(result, dict)
+                    and "error" not in result
+                ):
+                    mutated = True
+                response_parts.append(
+                    types.Part.from_function_response(
+                        name=fc.name,
+                        response={"result": result},
+                    )
+                )
+            contents.append(types.Content(role="user", parts=response_parts))
+    except Exception as exc:
+        if mutated:
+            raise MutatedToolFallbackAbort(
+                f"Gemini failed after mutating tool execution: {exc}"
+            ) from exc
+        raise
+
+    if not final_text and tool_results_log:
+        final_text = "I completed the tool checks — please check your cart or let me know how you'd like to proceed."
 
     return {
-        "text": final_text or "Done!",
+        "text": final_text or "How can I help with your order?",
         "toolCalls": tool_calls_log,
         "toolResults": tool_results_log,
         "usage": {"totalTokens": total_tokens},
@@ -124,7 +149,7 @@ def run_groq_agent_loop(
     tool_executor,
     max_steps: int = 8,
 ) -> dict[str, Any]:
-    client = Groq(api_key=api_key)
+    client = Groq(api_key=api_key, timeout=30.0)
     chat_msgs: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         *[{"role": m["role"], "content": m["content"]} for m in messages],
@@ -134,59 +159,76 @@ def run_groq_agent_loop(
     tool_results_log: list[dict[str, Any]] = []
     total_tokens = 0
     final_text = ""
+    mutated = False
 
-    for _ in range(max_steps):
-        resp = client.chat.completions.create(
-            model=model_id,
-            messages=chat_msgs,
-            tools=tool_schemas,
-            tool_choice="auto",
-            temperature=0.2,
-        )
-        if resp.usage and resp.usage.total_tokens:
-            total_tokens += resp.usage.total_tokens
+    try:
+        for _ in range(max_steps):
+            resp = client.chat.completions.create(
+                model=model_id,
+                messages=chat_msgs,
+                tools=tool_schemas,
+                tool_choice="auto",
+                temperature=0.2,
+            )
+            if resp.usage and resp.usage.total_tokens:
+                total_tokens += resp.usage.total_tokens
 
-        msg = resp.choices[0].message
-        if not msg.tool_calls:
-            final_text = (msg.content or "").strip()
-            break
+            msg = resp.choices[0].message
+            if not msg.tool_calls:
+                final_text = (msg.content or "").strip()
+                break
 
-        chat_msgs.append(
-            {
-                "role": "assistant",
-                "content": msg.content or "",
-                "tool_calls": [
-                    {
-                        "id": tc.id,
-                        "type": "function",
-                        "function": {
-                            "name": tc.function.name,
-                            "arguments": tc.function.arguments,
-                        },
-                    }
-                    for tc in msg.tool_calls
-                ],
-            }
-        )
-
-        for tc in msg.tool_calls:
-            try:
-                args = json.loads(tc.function.arguments or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            tool_calls_log.append({"toolName": tc.function.name, "args": args})
-            result = tool_executor(tc.function.name, args)
-            tool_results_log.append({"toolName": tc.function.name, "result": result})
             chat_msgs.append(
                 {
-                    "role": "tool",
-                    "tool_call_id": tc.id,
-                    "content": json.dumps(result),
+                    "role": "assistant",
+                    "content": msg.content or "",
+                    "tool_calls": [
+                        {
+                            "id": tc.id,
+                            "type": "function",
+                            "function": {
+                                "name": tc.function.name,
+                                "arguments": tc.function.arguments,
+                            },
+                        }
+                        for tc in msg.tool_calls
+                    ],
                 }
             )
 
+            for tc in msg.tool_calls:
+                try:
+                    args = json.loads(tc.function.arguments or "{}")
+                except json.JSONDecodeError:
+                    args = {}
+                tool_calls_log.append({"toolName": tc.function.name, "args": args})
+                result = tool_executor(tc.function.name, args)
+                tool_results_log.append({"toolName": tc.function.name, "result": result})
+                if (
+                    tc.function.name in MUTATING_TOOLS
+                    and isinstance(result, dict)
+                    and "error" not in result
+                ):
+                    mutated = True
+                chat_msgs.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(result),
+                    }
+                )
+    except Exception as exc:
+        if mutated:
+            raise MutatedToolFallbackAbort(
+                f"Groq failed after mutating tool execution: {exc}"
+            ) from exc
+        raise
+
+    if not final_text and tool_results_log:
+        final_text = "I completed the tool checks — please check your cart or let me know how you'd like to proceed."
+
     return {
-        "text": final_text or "Done!",
+        "text": final_text or "How can I help with your order?",
         "toolCalls": tool_calls_log,
         "toolResults": tool_results_log,
         "usage": {"totalTokens": total_tokens},
@@ -249,7 +291,11 @@ def run_with_free_fallback(
                 tool_schemas=tool_schemas,
                 tool_executor=tool_executor,
             )
+        except MutatedToolFallbackAbort:
+            logger.exception("Aborting fallback after mutating tool execution")
+            raise
         except Exception as exc:
+            logger.warning("LLM provider %s (%s) failed: %s", provider, model_id, exc)
             last_err = exc
             continue
 

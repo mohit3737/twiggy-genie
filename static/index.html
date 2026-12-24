@@ -13,7 +13,6 @@
   </div>
 
   <main class="max-w-7xl mx-auto p-3 md:p-5 grid grid-cols-1 lg:grid-cols-12 gap-4 h-screen">
-    <!-- Left Pane: Profile, Guardrails & Memory -->
     <aside class="lg:col-span-3 bg-white border border-slate-200 rounded-2xl p-4 flex flex-col gap-4 overflow-y-auto">
       <div class="flex items-center justify-between">
         <div>
@@ -70,7 +69,6 @@
       </div>
     </aside>
 
-    <!-- Center Pane: Genie Streaming Chat + Tool Trace + Voice -->
     <section class="lg:col-span-6 bg-white border border-slate-200 rounded-2xl flex flex-col overflow-hidden">
       <header class="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
         <div>
@@ -91,11 +89,10 @@
       <form onsubmit="sendChat(event)" class="p-3 border-t border-slate-100 flex items-center gap-2 bg-slate-50/50">
         <button type="button" id="mic-btn" onclick="startVoice()" title="Voice ordering" class="px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold">Mic</button>
         <input id="chat-input" placeholder="Order something spicy under 300 in 30 mins, no peanuts..." class="flex-1 bg-white border border-slate-200 rounded-xl px-3.5 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-orange-400" />
-        <button id="send-btn" type="submit" class="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-sm font-semibold">Send</button>
+        <button id="send-btn" type="submit" class="px-4 py-2 rounded-xl bg-orange-500 hover:bg-orange-600 disabled:opacity-50 text-white text-sm font-semibold">Send</button>
       </form>
     </section>
 
-    <!-- Right Pane: Live Cart & SSE Order Tracker -->
     <aside class="lg:col-span-3 bg-white border border-slate-200 rounded-2xl p-4 flex flex-col gap-4 overflow-y-auto">
       <div class="flex items-center justify-between">
         <h2 class="text-sm font-bold">Live Cart</h2>
@@ -120,6 +117,12 @@
     const ALLERGENS = ["peanut", "dairy", "gluten", "soy", "egg", "shellfish", "tree_nut"];
     const DIETS = ["veg", "jain", "eggetarian", "nonveg"];
     let state = { user: null, cart: null, messages: [], authMode: "login", tts: false, activeOrder: null, sse: null };
+
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
 
     function getTimeSuggestions() {
       const hr = new Date().getHours();
@@ -151,25 +154,42 @@
       document.getElementById("budget-slider").value = u.budget;
       document.getElementById("budget-val").textContent = u.budget;
 
-      document.getElementById("diet-buttons").innerHTML = DIETS.map(d => `
-        <button type="button" onclick="patchProfile({diet:'${d}'})" class="py-1.5 px-2 rounded-lg border capitalize font-medium ${u.diet===d ? 'bg-emerald-50 border-emerald-500 text-emerald-700' : 'border-slate-200 text-slate-600'}">${d}</button>
-      `).join("");
+      const dietBox = document.getElementById("diet-buttons");
+      dietBox.innerHTML = "";
+      DIETS.forEach(d => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = d;
+        btn.className = `py-1.5 px-2 rounded-lg border capitalize font-medium ${u.diet===d ? 'bg-emerald-50 border-emerald-500 text-emerald-700' : 'border-slate-200 text-slate-600'}`;
+        btn.onclick = () => patchProfile({ diet: d });
+        dietBox.appendChild(btn);
+      });
 
-      document.getElementById("allergen-chips").innerHTML = ALLERGENS.map(a => {
+      const allergenBox = document.getElementById("allergen-chips");
+      allergenBox.innerHTML = "";
+      ALLERGENS.forEach(a => {
         const active = u.allergens.includes(a);
-        return `<button type="button" onclick="toggleAllergen('${a}')" class="px-2 py-1 rounded-full border text-[11px] ${active ? 'bg-red-50 border-red-400 text-red-700 font-semibold' : 'border-slate-200 text-slate-600'}">${a}</button>`;
-      }).join("");
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.textContent = a;
+        btn.className = `px-2 py-1 rounded-full border text-[11px] ${active ? 'bg-red-50 border-red-400 text-red-700 font-semibold' : 'border-slate-200 text-slate-600'}`;
+        btn.onclick = () => toggleAllergen(a);
+        allergenBox.appendChild(btn);
+      });
 
       const wrap = document.getElementById("past-orders-wrap");
       const list = document.getElementById("past-orders-list");
+      list.innerHTML = "";
       if (orders && orders.length) {
         wrap.classList.remove("hidden");
-        list.innerHTML = orders.slice(0, 3).map(o => `
-          <button type="button" onclick="prefillPrompt('Order my usual from ${o.restaurant_name.replace(/'/g, '')}')" class="w-full text-left p-2 rounded-xl border border-slate-100 hover:bg-orange-50/40">
-            <div class="text-xs font-semibold">${o.restaurant_name}</div>
-            <div class="text-[11px] text-orange-600">₹${o.total_amount} • Reorder</div>
-          </button>
-        `).join("");
+        orders.slice(0, 3).forEach(o => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "w-full text-left p-2 rounded-xl border border-slate-100 hover:bg-orange-50/40";
+          btn.innerHTML = `<div class="text-xs font-semibold">${escapeHtml(o.restaurant_name)}</div><div class="text-[11px] text-orange-600">₹${escapeHtml(o.total_amount)} • Reorder</div>`;
+          btn.onclick = () => prefillPrompt(`Order my usual from ${o.restaurant_name}`);
+          list.appendChild(btn);
+        });
       } else {
         wrap.classList.add("hidden");
       }
@@ -182,27 +202,46 @@
       if (!c || !c.items.length) {
         restEl.classList.add("hidden");
         bodyEl.className = "text-xs text-slate-400 py-6 text-center border border-dashed border-slate-200 rounded-xl";
-        bodyEl.innerHTML = "Your cart is empty.";
+        bodyEl.textContent = "Your cart is empty.";
         return;
       }
       restEl.textContent = c.restaurant?.name || "";
       restEl.classList.remove("hidden");
       bodyEl.className = "space-y-2 text-xs";
-      bodyEl.innerHTML = c.items.map(i => `
-        <div class="flex items-center justify-between border-b border-slate-100 pb-2">
-          <div><div class="font-semibold text-slate-800">${i.name}</div><div class="text-slate-500">₹${i.unit_price}</div></div>
-          <div class="flex items-center gap-1.5">
-            <button onclick="updateQty('${i.dish_id}', ${i.quantity - 1})" class="w-6 h-6 border rounded">-</button>
-            <span class="font-semibold w-4 text-center">${i.quantity}</span>
-            <button onclick="updateQty('${i.dish_id}', ${i.quantity + 1})" class="w-6 h-6 border rounded">+</button>
-          </div>
-        </div>
-      `).join("") + `
-        <div class="pt-1 flex justify-between font-bold text-slate-900"><span>Total</span><span>₹${c.total_amount}</span></div>
-        <div class="flex justify-between text-slate-500"><span>ETA</span><span>${c.eta_minutes} mins</span></div>
-        ${c.over_budget ? `<div class="bg-amber-50 text-amber-800 p-2 rounded-lg text-[11px]">Exceeds budget (₹${c.user_budget})</div>` : ""}
-        <button onclick="quickCheckout()" class="w-full py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold">Preview & Place Order</button>
+      bodyEl.innerHTML = "";
+
+      c.items.forEach(i => {
+        const row = document.createElement("div");
+        row.className = "flex items-center justify-between border-b border-slate-100 pb-2";
+        row.innerHTML = `<div><div class="font-semibold text-slate-800">${escapeHtml(i.name)}</div><div class="text-slate-500">₹${escapeHtml(i.unit_price)}</div></div>`;
+        const ctrl = document.createElement("div");
+        ctrl.className = "flex items-center gap-1.5";
+        const minus = document.createElement("button");
+        minus.textContent = "-"; minus.className = "w-6 h-6 border rounded";
+        minus.onclick = () => updateQty(i.dish_id, i.quantity - 1);
+        const qty = document.createElement("span");
+        qty.textContent = String(i.quantity); qty.className = "font-semibold w-4 text-center";
+        const plus = document.createElement("button");
+        plus.textContent = "+"; plus.className = "w-6 h-6 border rounded";
+        plus.onclick = () => updateQty(i.dish_id, i.quantity + 1);
+        ctrl.append(minus, qty, plus);
+        row.appendChild(ctrl);
+        bodyEl.appendChild(row);
+      });
+
+      const footer = document.createElement("div");
+      footer.className = "space-y-1.5 pt-1";
+      footer.innerHTML = `
+        <div class="flex justify-between font-bold text-slate-900"><span>Total</span><span>₹${escapeHtml(c.total_amount)}</span></div>
+        <div class="flex justify-between text-slate-500"><span>ETA</span><span>${escapeHtml(c.eta_minutes)} mins</span></div>
+        ${c.over_budget ? `<div class="bg-amber-50 text-amber-800 p-2 rounded-lg text-[11px]">Exceeds budget (₹${escapeHtml(c.user_budget)})</div>` : ""}
       `;
+      const checkoutBtn = document.createElement("button");
+      checkoutBtn.textContent = "Preview & Place Order";
+      checkoutBtn.className = "w-full py-2 rounded-xl bg-orange-500 hover:bg-orange-600 text-white font-semibold";
+      checkoutBtn.onclick = quickCheckout;
+      footer.appendChild(checkoutBtn);
+      bodyEl.appendChild(footer);
     }
 
     async function patchProfile(updates) {
@@ -238,12 +277,14 @@
       state.activeOrder = ord;
       renderTracker(ord);
       if (ord.status === "DELIVERED" || ord.status === "CANCELLED") return;
-      const es = new EventSource(`/api/orders/${ord.order_id}/stream`);
+      const es = new EventSource(`/api/orders/${encodeURIComponent(ord.order_id)}/stream`);
       es.onmessage = (e) => {
-        const data = JSON.parse(e.data);
-        state.activeOrder = data;
-        renderTracker(data);
-        if (data.status === "DELIVERED" || data.status === "CANCELLED") es.close();
+        try {
+          const data = JSON.parse(e.data);
+          state.activeOrder = data;
+          renderTracker(data);
+          if (data.status === "DELIVERED" || data.status === "CANCELLED") es.close();
+        } catch {}
       };
       es.onerror = () => es.close();
       state.sse = es;
@@ -273,17 +314,24 @@
       }
     }
 
-    function appendMessageBubble(role, text, tools = []) {
+    function buildToolDetails(tools) {
+      const det = document.createElement("details");
+      det.className = "w-full max-w-[90%] bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-[11px]";
+      const sum = document.createElement("summary");
+      sum.className = "cursor-pointer font-semibold text-slate-700";
+      sum.textContent = `Tools called (${tools.length}): ${tools.map(t => t.toolName).join(", ")}`;
+      const pre = document.createElement("pre");
+      pre.className = "mt-1 overflow-x-auto text-[10px]";
+      pre.textContent = JSON.stringify(tools, null, 2);
+      det.append(sum, pre);
+      return det;
+    }
+
+    function appendMessageBubble(role, text) {
       document.getElementById("empty-state").classList.add("hidden");
       const log = document.getElementById("chat-log");
       const wrap = document.createElement("div");
       wrap.className = `flex flex-col gap-1 ${role === "user" ? "items-end" : "items-start"}`;
-      if (tools.length) {
-        const det = document.createElement("details");
-        det.className = "w-full max-w-[90%] bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-[11px]";
-        det.innerHTML = `<summary class="cursor-pointer font-semibold text-slate-700">Tools called (${tools.length}): ${tools.map(t => t.toolName).join(", ")}</summary><pre class="mt-1 overflow-x-auto text-[10px]">${JSON.stringify(tools, null, 2)}</pre>`;
-        wrap.appendChild(det);
-      }
       const bubble = document.createElement("div");
       bubble.className = `max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm whitespace-pre-wrap ${role === "user" ? "bg-orange-500 text-white" : "bg-slate-100 text-slate-900"}`;
       bubble.textContent = text;
@@ -296,56 +344,60 @@
     async function sendChat(e, overrideText) {
       if (e) e.preventDefault();
       const inputEl = document.getElementById("chat-input");
+      const sendBtn = document.getElementById("send-btn");
       const text = (overrideText ?? inputEl.value).trim();
-      if (!text) return;
+      if (!text || sendBtn.disabled) return;
       inputEl.value = "";
+      sendBtn.disabled = true;
       state.messages.push({ role: "user", content: text });
       appendMessageBubble("user", text);
 
       const { wrap, bubble } = appendMessageBubble("assistant", "Thinking...");
-      const res = await fetch("/api/chat", {
-        method: "POST",
-        headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({ messages: state.messages, mode: "stream" })
-      });
-      if (!res.ok) {
-        const err = await res.json().catch(() => ({}));
-        bubble.textContent = err.detail || "LLM unavailable";
-        return;
-      }
-
-      const reader = res.body.getReader();
-      const dec = new TextDecoder();
-      let buf = "", fullText = "", tools = [];
-      bubble.textContent = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buf += dec.decode(value, { stream: true });
-        const lines = buf.split("\n\n");
-        buf = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.startsWith("data:")) continue;
-          const ev = JSON.parse(line.slice(5).trim());
-          if (ev.type === "tool_call") tools.push(ev.tool);
-          if (ev.type === "delta") {
-            fullText += ev.text;
-            bubble.textContent = fullText;
+      try {
+        const res = await fetch("/api/chat", {
+          method: "POST",
+          headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({ messages: state.messages, mode: "stream" })
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          bubble.textContent = err.detail || "LLM unavailable";
+          return;
+        }
+        const reader = res.body.getReader();
+        const dec = new TextDecoder();
+        let buf = "", fullText = "", tools = [];
+        bubble.textContent = "";
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          const lines = buf.split("\n\n");
+          buf = lines.pop() || "";
+          for (const line of lines) {
+            if (!line.startsWith("data:")) continue;
+            try {
+              const ev = JSON.parse(line.slice(5).trim());
+              if (ev.type === "tool_call") tools.push(ev.tool);
+              if (ev.type === "delta") {
+                fullText += ev.text;
+                bubble.textContent = fullText;
+              }
+            } catch {}
           }
         }
+        if (tools.length) wrap.insertBefore(buildToolDetails(tools), bubble);
+        state.messages.push({ role: "assistant", content: fullText });
+        if (state.tts && "speechSynthesis" in window) {
+          window.speechSynthesis.cancel();
+          window.speechSynthesis.speak(new SpeechSynthesisUtterance(fullText.slice(0, 260)));
+        }
+        refreshAll();
+      } catch {
+        bubble.textContent = "Network error while contacting Genie.";
+      } finally {
+        sendBtn.disabled = false;
       }
-      if (tools.length) {
-        const det = document.createElement("details");
-        det.className = "w-full max-w-[90%] bg-slate-50 border border-slate-200 rounded-xl px-3 py-1.5 text-[11px]";
-        det.innerHTML = `<summary class="cursor-pointer font-semibold text-slate-700">Tools called (${tools.length}): ${tools.map(t => t.toolName).join(", ")}</summary><pre class="mt-1 overflow-x-auto text-[10px]">${JSON.stringify(tools, null, 2)}</pre>`;
-        wrap.insertBefore(det, bubble);
-      }
-      state.messages.push({ role: "assistant", content: fullText });
-      if (state.tts && "speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-        window.speechSynthesis.speak(new SpeechSynthesisUtterance(fullText.slice(0, 260)));
-      }
-      refreshAll();
     }
 
     function prefillPrompt(text) { document.getElementById("chat-input").value = text; }
@@ -384,6 +436,10 @@
         err.classList.remove("hidden");
         return;
       }
+      if (state.sse) { state.sse.close(); state.sse = null; }
+      state.activeOrder = null;
+      document.getElementById("order-tracker").classList.add("hidden");
+      document.getElementById("group-banner").classList.add("hidden");
       toggleAuthBox();
       state.messages = [];
       refreshAll();
@@ -394,14 +450,20 @@
         const d = await res.json();
         const url = `${location.origin}${d.url}`;
         const a = document.getElementById("group-link");
-        a.href = url; a.textContent = url;
+        a.href = d.url; a.textContent = url;
         document.getElementById("group-banner").classList.remove("hidden");
       }
     }
 
-    document.getElementById("suggestion-chips").innerHTML = getTimeSuggestions().map(s =>
-      `<button type="button" onclick="sendChat(null, '${s.replace(/'/g, '')}')" class="text-xs px-3 py-1.5 rounded-full bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200">${s}</button>`
-    ).join("");
+    const chipsBox = document.getElementById("suggestion-chips");
+    getTimeSuggestions().forEach(s => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.textContent = s;
+      btn.className = "text-xs px-3 py-1.5 rounded-full bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200";
+      btn.onclick = () => sendChat(null, s);
+      chipsBox.appendChild(btn);
+    });
 
     refreshAll();
   </script>

@@ -8,6 +8,7 @@ from typing import Any
 import bcrypt
 from fastapi import Request
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 
 from app.commerce import parse_allergens
 from app.db import SessionLocal
@@ -122,7 +123,7 @@ def signup_user(
         c_lat, c_lng = get_city_center(city)
         uid = f"usr_{uuid.uuid4().hex[:12]}"
         token = f"twg_{secrets.token_hex(24)}"
-        pw_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=8)).decode(
+        pw_hash = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt()).decode(
             "utf-8"
         )
 
@@ -142,7 +143,11 @@ def signup_user(
             created_at=int(time.time() * 1000),
         )
         db.add(user)
-        db.commit()
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+            raise ValueError("Email already registered")
         db.refresh(user)
         return {"user": serialize_user(user), "token": token}
 

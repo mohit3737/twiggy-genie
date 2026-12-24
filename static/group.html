@@ -11,7 +11,7 @@
     <div class="bg-white border border-slate-200 rounded-2xl p-5 flex flex-wrap justify-between items-center gap-3">
       <div>
         <h1 id="hdr" class="text-lg font-bold">Group Order</h1>
-        <p id="host-info" class="text-xs text-slate-500 mt-1"></p>
+        <p id="host-info" class="text-xs text-slate-500 mt-1">Shareable Twiggy Group Cart</p>
       </div>
       <button onclick="syncHost()" class="px-4 py-2 rounded-xl bg-orange-500 text-white text-xs font-semibold">Host: Import Safe Items</button>
     </div>
@@ -19,7 +19,7 @@
     <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
       <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
         <h2 class="text-sm font-bold">Add Your Dish</h2>
-        <input id="friend-name" placeholder="Your name (e.g. Rohan)" class="w-full border rounded-xl px-3 py-2 text-sm" />
+        <input id="friend-name" maxlength="60" placeholder="Your name (e.g. Rohan)" class="w-full border rounded-xl px-3 py-2 text-sm" />
         <div id="menu-list" class="space-y-2 max-h-96 overflow-y-auto text-xs"></div>
       </div>
       <div class="bg-white border border-slate-200 rounded-2xl p-4 space-y-3">
@@ -30,39 +30,75 @@
   </main>
   <script>
     const code = location.pathname.split("/").pop();
+    function escapeHtml(str) {
+      return String(str ?? "").replace(/[&<>"']/g, (c) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+      }[c]));
+    }
     async function loadGroup() {
-      const res = await fetch(`/api/group/${code}`);
+      const res = await fetch(`/api/group/${encodeURIComponent(code)}`);
       if (!res.ok) { document.getElementById("hdr").textContent = "Group order not found"; return; }
       const g = await res.json();
       document.getElementById("hdr").textContent = `Group Order #${g.code} — ${g.restaurant?.name || ""}`;
-      document.getElementById("host-info").textContent = `Host diet: ${g.host_diet} • Allergens: ${g.host_allergens.join(", ") || "None"}`;
-      document.getElementById("menu-list").innerHTML = g.menu.map(d => `
-        <div class="flex justify-between items-center p-2 border rounded-xl">
-          <div><div class="font-semibold">${d.name}</div><div class="text-slate-500">₹${d.price} • ${d.veg_type}</div></div>
-          <button onclick="addItem('${d.id}')" class="px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 font-semibold">+ Add</button>
-        </div>
-      `).join("");
-      document.getElementById("group-items").innerHTML = g.items.map(i => `
-        <div class="p-2.5 rounded-xl bg-slate-50">
-          <div class="flex justify-between font-semibold"><span>${i.participant_name}: ${i.quantity}x ${i.dish_name}</span><span>₹${i.unit_price * i.quantity}</span></div>
-          ${i.host_warning ? `<div class="text-red-600 text-[11px] mt-1">${i.host_warning}</div>` : ""}
-        </div>
-      `).join("") || `<div class="text-slate-400">No items yet.</div>`;
+
+      const menuEl = document.getElementById("menu-list");
+      menuEl.innerHTML = "";
+      g.menu.forEach(d => {
+        const row = document.createElement("div");
+        row.className = "flex justify-between items-center p-2 border rounded-xl";
+        row.innerHTML = `<div><div class="font-semibold">${escapeHtml(d.name)}</div><div class="text-slate-500">₹${escapeHtml(d.price)} • ${escapeHtml(d.veg_type)}</div></div>`;
+        const btn = document.createElement("button");
+        btn.textContent = "+ Add";
+        btn.className = "px-2.5 py-1 rounded-lg bg-orange-50 text-orange-700 font-semibold";
+        btn.onclick = () => addItem(d.id);
+        row.appendChild(btn);
+        menuEl.appendChild(row);
+      });
+
+      const itemsEl = document.getElementById("group-items");
+      itemsEl.innerHTML = "";
+      if (!g.items.length) {
+        itemsEl.innerHTML = `<div class="text-slate-400">No items yet.</div>`;
+        return;
+      }
+      g.items.forEach(i => {
+        const box = document.createElement("div");
+        box.className = "p-2.5 rounded-xl bg-slate-50";
+        box.innerHTML = `<div class="flex justify-between font-semibold"><span>${escapeHtml(i.participant_name)}: ${escapeHtml(i.quantity)}x ${escapeHtml(i.dish_name)}</span><span>₹${escapeHtml(i.unit_price * i.quantity)}</span></div>` +
+          (i.host_warning ? `<div class="text-red-600 text-[11px] mt-1">${escapeHtml(i.host_warning)}</div>` : "");
+        itemsEl.appendChild(box);
+      });
     }
     async function addItem(dishId) {
       const name = document.getElementById("friend-name").value.trim();
       if (!name) return showMsg("Please enter your name first!");
-      await fetch(`/api/group/${code}`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ action: "add", participant_name: name, dish_id: dishId, quantity: 1 }) });
+      const res = await fetch(`/api/group/${encodeURIComponent(code)}`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ action: "add", participant_name: name, dish_id: dishId, quantity: 1 })
+      });
+      if (!res.ok) {
+        const d = await res.json().catch(() => ({}));
+        return showMsg(d.detail || "Could not add item");
+      }
       loadGroup();
     }
     async function syncHost() {
-      const res = await fetch(`/api/group/${code}`, { method: "POST", headers: {"Content-Type":"application/json"}, body: JSON.stringify({ action: "sync_to_host" }) });
-      const d = await res.json();
+      const res = await fetch(`/api/group/${encodeURIComponent(code)}`, {
+        method: "POST",
+        headers: {"Content-Type":"application/json"},
+        body: JSON.stringify({ action: "sync_to_host" })
+      });
+      const d = await res.json().catch(() => ({}));
       if (!res.ok) return showMsg(d.detail || "Only host can import");
       if (d.skipped?.length) showMsg("Imported safe items. Skipped: " + d.skipped.join("; "));
       else location.href = "/";
     }
-    function showMsg(t) { const m = document.getElementById("msg"); m.textContent = t; m.classList.remove("hidden"); }
+    function showMsg(t) {
+      const m = document.getElementById("msg");
+      m.textContent = t;
+      m.classList.remove("hidden");
+    }
     loadGroup();
   </script>
 </body>

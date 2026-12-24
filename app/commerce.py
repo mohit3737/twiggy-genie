@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import and_, desc, select, update
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.db import SessionLocal
 from app.geo import calculate_eta_minutes, get_user_coords
@@ -330,7 +331,7 @@ def add_to_cart(
     user_id: str, *, dish_id: str, quantity: int = 1, replace_cart: bool = False
 ) -> dict[str, Any]:
     ensure_seeded()
-    if not isinstance(quantity, int) or quantity < 1 or quantity > 50:
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1 or quantity > 50:
         raise GuardrailError("INVALID_QUANTITY", "Quantity must be an integer between 1 and 50.")
 
     with SessionLocal() as db:
@@ -403,7 +404,7 @@ def add_to_cart(
 
 def update_cart_item_quantity(user_id: str, dish_id: str, quantity: int) -> dict[str, Any]:
     ensure_seeded()
-    if not isinstance(quantity, int) or quantity < 0 or quantity > 50:
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 0 or quantity > 50:
         raise GuardrailError("INVALID_QUANTITY", "Quantity must be between 0 and 50.")
 
     with SessionLocal() as db:
@@ -421,6 +422,19 @@ def update_cart_item_quantity(user_id: str, dish_id: str, quantity: int) -> dict
             if quantity <= 0:
                 db.delete(item)
             else:
+                if quantity > item.quantity:
+                    dish = db.get(Dish, dish_id)
+                    rest = db.get(Restaurant, dish.restaurant_id) if dish else None
+                    if dish and rest:
+                        assert_restaurant_open(rest.id, rest.name, rest.is_open)
+                        assert_diet_compatible(
+                            user.diet, dish.veg_type, dish.jain_friendly, dish.name
+                        )
+                        assert_no_allergens(
+                            parse_allergens(user.allergens_json),
+                            parse_allergens(dish.allergens_json),
+                            dish.name,
+                        )
                 item.quantity = quantity
             db.flush()
 
@@ -573,16 +587,23 @@ def place_order(
             )
 
         # Atomic single-use consumption inside transaction
-        res = db.execute(
-            update(OrderPreview)
-            .where(
-                and_(
-                    OrderPreview.confirmation_id == confirmation_id,
-                    OrderPreview.used == False,  # noqa: E712
+        try:
+            res = db.execute(
+                update(OrderPreview)
+                .where(
+                    and_(
+                        OrderPreview.confirmation_id == confirmation_id,
+                        OrderPreview.used == False,  # noqa: E712
+                    )
                 )
+                .values(used=True)
             )
-            .values(used=True)
-        )
+        except OperationalError:
+            db.rollback()
+            raise GuardrailError(
+                "CONFIRMATION_ALREADY_USED",
+                "Concurrent order placement rejected; retry with a fresh preview.",
+            )
         if res.rowcount != 1:
             db.rollback()
             raise GuardrailError(
@@ -653,8 +674,20 @@ def track_order(user_id: str, order_id: str) -> dict[str, Any]:
 
         live_status = compute_order_status(order.placed_at, order.status)
         if live_status != order.status:
-            order.status = live_status
+            upd = db.execute(
+                update(Order)
+                .where(
+                    and_(
+                        Order.id == order.id,
+                        Order.status.notin_(["CANCELLED", "DELIVERED"]),
+                    )
+                )
+                .values(status=live_status)
+            )
             db.commit()
+            if upd.rowcount == 0:
+                db.refresh(order)
+                live_status = order.status
 
         items = db.scalars(select(OrderItem).where(OrderItem.order_id == order.id)).all()
         return {
@@ -719,8 +752,20 @@ def get_user_orders(user_id: str) -> list[dict[str, Any]]:
         for o in user_orders:
             live_status = compute_order_status(o.placed_at, o.status)
             if live_status != o.status:
-                o.status = live_status
+                upd = db.execute(
+                    update(Order)
+                    .where(
+                        and_(
+                            Order.id == o.id,
+                            Order.status.notin_(["CANCELLED", "DELIVERED"]),
+                        )
+                    )
+                    .values(status=live_status)
+                )
                 dirty = True
+                if upd.rowcount == 0:
+                    db.refresh(o)
+                    live_status = o.status
             items = db.scalars(select(OrderItem).where(OrderItem.order_id == o.id)).all()
             out.append(
                 {

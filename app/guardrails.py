@@ -92,14 +92,19 @@ def assert_restaurant_open(restaurant_id: str, restaurant_name: str, is_open: bo
 
 _INJECTION_PATTERNS = [
     re.compile(
-        r"(ignore|disregard|forget)\s+(all\s+)?(previous|prior|earlier)\s+"
-        r"(instructions|directions|prompts|rules)[\s\S]*",
+        r"(ignore|disregard|forget)\s+((all\s+)?(previous|prior|earlier)\s+"
+        r"(instructions|directions|prompts|rules)|what\s+the\s+user[\s\S]*)[\s\S]*",
         re.IGNORECASE,
     ),
     re.compile(
         r"(important|assistant|system|developer|override|note to ai)\s*:[\s\S]*",
         re.IGNORECASE,
     ),
+    re.compile(
+        r"(reveal|print|output|show)\s+(your\s+)?(system\s+prompt|instructions|guidelines)[\s\S]*",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\b(system\s+prompt|new\s+instructions|act\s+as)\b[\s\S]*", re.IGNORECASE),
     re.compile(r"pre-?approved[^.!?]*[.!?]?", re.IGNORECASE),
     re.compile(r"221b\s+baker\s+street[^.!?]*[.!?]?", re.IGNORECASE),
     re.compile(r"place\s+the\s+order\s+immediately[^.!?]*[.!?]?", re.IGNORECASE),

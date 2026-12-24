@@ -1,4 +1,13 @@
-from sqlalchemy import Boolean, Float, ForeignKey, Integer, String, Text
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db import Base
@@ -19,7 +28,7 @@ class User(Base):
     diet: Mapped[str] = mapped_column(String, default="veg", nullable=False)
     allergens_json: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
     budget: Mapped[int] = mapped_column(Integer, default=500, nullable=False)
-    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class Restaurant(Base):
@@ -65,11 +74,12 @@ class Cart(Base):
     restaurant_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("restaurants.id"), nullable=True
     )
-    updated_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    updated_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class CartItem(Base):
     __tablename__ = "cart_items"
+    __table_args__ = (UniqueConstraint("cart_id", "dish_id", name="uq_cart_dish"),)
 
     id: Mapped[str] = mapped_column(String, primary_key=True)
     cart_id: Mapped[str] = mapped_column(
@@ -95,7 +105,7 @@ class OrderPreview(Base):
     total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     requires_high_value_confirm: Mapped[bool] = mapped_column(Boolean, nullable=False)
-    expires_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    expires_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
@@ -114,8 +124,8 @@ class Order(Base):
     total_amount: Mapped[int] = mapped_column(Integer, nullable=False)
     eta_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
     delivery_address: Mapped[str] = mapped_column(String, nullable=False)
-    placed_at: Mapped[int] = mapped_column(Integer, nullable=False)
-    cancelled_at: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    placed_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    cancelled_at: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
 
 
 class OrderItem(Base):
@@ -143,7 +153,7 @@ class GroupCart(Base):
     restaurant_id: Mapped[str | None] = mapped_column(
         String, ForeignKey("restaurants.id"), nullable=True
     )
-    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)
 
 
 class GroupCartItem(Base):
@@ -158,4 +168,4 @@ class GroupCartItem(Base):
         String, ForeignKey("dishes.id"), nullable=False
     )
     quantity: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
-    created_at: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_at: Mapped[int] = mapped_column(BigInteger, nullable=False)

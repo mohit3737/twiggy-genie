@@ -1,3 +1,4 @@
+import re
 import time
 from typing import Any
 
@@ -15,6 +16,11 @@ from app.commerce import (
 )
 from app.guardrails import GuardrailError, sanitize_untrusted_text
 from app.llm import run_with_free_fallback
+
+_CONFIRM_RE = re.compile(
+    r"\b(yes|yeah|yep|yup|confirm|confirmed|proceed|ok|okay|sure|haan|ha|kar\s*do|kar\s*de|order\s*(it|now|kar)|go\s*ahead)\b",
+    re.IGNORECASE,
+)
 
 GENIE_TOOL_SCHEMAS: list[dict[str, Any]] = [
     {
@@ -143,32 +149,77 @@ GENIE_TOOL_SCHEMAS: list[dict[str, Any]] = [
 ]
 
 
-def execute_genie_tool(user_id: str, name: str, args: dict[str, Any]) -> Any:
+def execute_genie_tool(
+    user_id: str,
+    name: str,
+    args: dict[str, Any],
+    *,
+    turn_state: dict[str, Any] | None = None,
+) -> Any:
     try:
         if name == "search_restaurants":
-            return search_restaurants(user_id, **args)
+            return search_restaurants(
+                user_id,
+                city=args.get("city"),
+                cuisine=args.get("cuisine"),
+                veg_only=args.get("veg_only"),
+                diet=args.get("diet"),
+                max_price=args.get("max_price"),
+                min_rating=args.get("min_rating"),
+                max_eta_minutes=args.get("max_eta_minutes"),
+                query=args.get("query"),
+            )
         if name == "get_menu":
-            return get_menu(user_id, **args)
+            return get_menu(
+                user_id,
+                restaurant_id=str(args.get("restaurant_id", "")),
+                veg_only=args.get("veg_only"),
+                max_spice_level=args.get("max_spice_level"),
+                max_price=args.get("max_price"),
+            )
         if name == "add_to_cart":
-            return add_to_cart(user_id, **args)
+            return add_to_cart(
+                user_id,
+                dish_id=str(args.get("dish_id", "")),
+                quantity=args.get("quantity", 1),
+                replace_cart=bool(args.get("replace_cart", False)),
+            )
         if name == "update_cart_item":
             return update_cart_item_quantity(
-                user_id, str(args["dish_id"]), int(args["quantity"])
+                user_id, str(args.get("dish_id", "")), args.get("quantity")
             )
         if name == "view_cart":
             return view_cart(user_id)
         if name == "preview_order":
-            return preview_order(user_id)
+            res = preview_order(user_id)
+            if turn_state is not None:
+                turn_state.setdefault("created_confirmations", set()).add(
+                    res["confirmation_id"]
+                )
+            return res
         if name == "place_order":
+            cid = str(args.get("confirmation_id", ""))
+            if turn_state is not None:
+                if cid in turn_state.get("created_confirmations", set()):
+                    raise GuardrailError(
+                        "CONFIRMATION_NEEDS_USER_REPLY",
+                        "Cannot place order in the same turn as preview_order. Show the preview to the user and wait for explicit 'yes'.",
+                    )
+                latest_user = str(turn_state.get("latest_user_text", ""))
+                if not _CONFIRM_RE.search(latest_user):
+                    raise GuardrailError(
+                        "CONFIRMATION_NEEDS_USER_REPLY",
+                        "User has not explicitly confirmed placing this order yet. Ask for explicit 'yes' confirmation.",
+                    )
             return place_order(
                 user_id,
-                confirmation_id=str(args.get("confirmation_id", "")),
+                confirmation_id=cid,
                 high_value_confirmed=bool(args.get("high_value_confirmed", False)),
             )
         if name == "track_order":
-            return track_order(user_id, str(args["order_id"]))
+            return track_order(user_id, str(args.get("order_id", "")))
         if name == "cancel_order":
-            return cancel_order(user_id, str(args["order_id"]))
+            return cancel_order(user_id, str(args.get("order_id", "")))
         return {"error": f"Unknown tool: {name}"}
     except GuardrailError as exc:
         return {"error": exc.message, "code": exc.code, "details": exc.details}
@@ -218,11 +269,22 @@ def run_genie_turn(user: dict[str, Any], messages: list[dict[str, str]]) -> dict
     start = time.time()
     past_orders = get_user_orders(user["id"])
     system_prompt = build_genie_system_prompt(user, past_orders)
+    latest_user = ""
+    for m in reversed(messages):
+        if m.get("role") == "user":
+            latest_user = m.get("content", "")
+            break
+    turn_state: dict[str, Any] = {
+        "created_confirmations": set(),
+        "latest_user_text": latest_user,
+    }
     result = run_with_free_fallback(
         system_prompt=system_prompt,
         messages=messages,
         tool_schemas=GENIE_TOOL_SCHEMAS,
-        tool_executor=lambda name, args: execute_genie_tool(user["id"], name, args),
+        tool_executor=lambda name, args: execute_genie_tool(
+            user["id"], name, args, turn_state=turn_state
+        ),
     )
     result["latencyMs"] = int((time.time() - start) * 1000)
     return result

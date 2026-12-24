@@ -1,3 +1,4 @@
+import asyncio
 import contextvars
 import json
 from typing import Literal
@@ -219,7 +220,7 @@ class McpAuthenticatedAsgi:
         auth_str = auth_bytes.decode("latin-1")
         token = auth_str[7:].strip() if auth_str.lower().startswith("bearer ") else None
 
-        user = resolve_user_from_token(token)
+        user = await asyncio.to_thread(resolve_user_from_token, token)
         if not user:
             body = json.dumps(
                 {
@@ -234,6 +235,7 @@ class McpAuthenticatedAsgi:
                     "status": 401,
                     "headers": [
                         (b"content-type", b"application/json"),
+                        (b"www-authenticate", b"Bearer"),
                         (b"content-length", str(len(body)).encode("ascii")),
                     ],
                 }

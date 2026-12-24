@@ -51,7 +51,7 @@ Run all unit & integration tests (seeding, guardrails, race conditions, REST API
 ```bash
 uv run pytest
 ```
-Latest test run: **14 / 14 passed**.
+Latest test run: **21 / 21 passed**.
 
 Run the end-to-end intent evaluation suite (with server running on port 8000):
 ```bash
