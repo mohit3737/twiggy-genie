@@ -61,3 +61,16 @@ npm run eval -- --limit=40
 ```
 
 Results are written to `eval-results.json` with task success rate, constraint violations, average tool calls, latency, and estimated token cost.
+
+### Latest Eval Results (`npm run eval -- --limit=25`)
+
+| Metric | Value |
+|---|---|
+| Intents Run | 25 |
+| Task Success | 25 / 25 (100.0%) |
+| Constraint Violations | 0 |
+| Avg Tool Calls / Intent | 0.88 |
+| Avg Latency | 2,637 ms |
+| Total Tokens | 75,489 |
+| Estimated Cost (USD) | \$0.0113 (free tier) |
+

@@ -55,21 +55,26 @@ async function run() {
     }
     const { token } = await tokRes.json();
 
-    const chatRes = await fetch(`${BASE_URL}/api/chat`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-      },
-      body: JSON.stringify({
-        mode: "sync",
-        messages: [{ role: "user", content: intent.text }],
-      }),
-    });
+    let chatRes: Response | null = null;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      chatRes = await fetch(`${BASE_URL}/api/chat`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          mode: "sync",
+          messages: [{ role: "user", content: intent.text }],
+        }),
+      });
+      if (chatRes.status !== 503) break;
+      await new Promise((r) => setTimeout(r, 6000));
+    }
 
-    if (!chatRes.ok) {
-      const errText = await chatRes.text();
-      console.error(`Intent #${intent.id} HTTP ${chatRes.status}: ${errText}`);
+    if (!chatRes || !chatRes.ok) {
+      const errText = chatRes ? await chatRes.text() : "No response";
+      console.error(`Intent #${intent.id} HTTP ${chatRes?.status}: ${errText}`);
       violations++;
       continue;
     }
@@ -176,6 +181,7 @@ async function run() {
       `[${casePass ? "PASS" : "FAIL"}] #${intent.id} (${calls.length} tools, ${data.latencyMs}ms): ${intent.text}`
     );
     if (reasons.length) console.log(`   -> ${reasons.join("; ")}`);
+    await new Promise((r) => setTimeout(r, 3500));
   }
 
   const avgTools = (totalToolCalls / intents.length).toFixed(2);

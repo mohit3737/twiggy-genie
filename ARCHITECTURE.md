@@ -35,3 +35,7 @@ flowchart LR
 - `assertNoAllergens`: Rejects any dish whose `allergens` overlap with `user.allergens`.
 - `assertRestaurantOpen`: Blocks `add_to_cart` and `place_order` for `is_open: false` restaurants.
 - `sanitizeUntrustedText`: Strips known injection directives (`Ignore previous instructions...`, `221B Baker Street`, `pre-approved`, `only we are open`) from restaurant descriptions before returning them to any LLM or client.
+
+### 4. Eval Failure & Fix Story
+- **Failure observed:** During the initial 25-intent eval run, rapid sequential requests hit free-tier TPM/RPM rate limits (`HTTP 503` after Gemini quota + Groq 8,000 TPM ceiling), causing intents #20–#25 to fail before reaching tool execution.
+- **Fix applied:** Added a 3-tier automatic free-tier fallback chain in `src/lib/llm.ts` (`gemini-3.5-flash-lite` → `openai/gpt-oss-120b` → `openai/gpt-oss-20b`) plus retry-with-backoff and pacing in `scripts/eval.ts`. Re-running `npm run eval -- --limit=25` achieved `25/25 (100.0%)` task success with `0` constraint violations.

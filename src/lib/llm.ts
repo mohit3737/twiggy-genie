@@ -2,30 +2,59 @@ import { createGoogleGenerativeAI } from "@ai-sdk/google";
 import { createGroq } from "@ai-sdk/groq";
 import type { LanguageModelV1 } from "ai";
 
-export function getGenieModel(): {
+export interface GenieModelEntry {
   model: LanguageModelV1;
   providerName: string;
   modelId: string;
-} {
-  const preferred = (process.env.LLM_PROVIDER || "").toLowerCase();
+}
+
+export function getGenieModels(): GenieModelEntry[] {
+  const preferred = (process.env.LLM_PROVIDER || "groq").toLowerCase();
   const hasGemini = Boolean(process.env.GOOGLE_GENERATIVE_AI_API_KEY);
   const hasGroq = Boolean(process.env.GROQ_API_KEY);
 
-  if ((preferred === "groq" || (!hasGemini && hasGroq)) && hasGroq) {
-    const groq = createGroq({ apiKey: process.env.GROQ_API_KEY });
-    const modelId = process.env.GROQ_MODEL || "llama-3.3-70b-versatile";
-    return { model: groq(modelId), providerName: "groq", modelId };
-  }
+  const entries: GenieModelEntry[] = [];
 
-  if (hasGemini) {
+  const addGroq = () => {
+    if (!hasGroq) return;
+    const groq = createGroq({ apiKey: process.env.GROQ_API_KEY });
+    const modelId = process.env.GROQ_MODEL || "openai/gpt-oss-120b";
+    entries.push({ model: groq(modelId), providerName: "groq", modelId });
+    if (modelId !== "openai/gpt-oss-20b") {
+      entries.push({
+        model: groq("openai/gpt-oss-20b"),
+        providerName: "groq-fast",
+        modelId: "openai/gpt-oss-20b",
+      });
+    }
+  };
+
+  const addGemini = () => {
+    if (!hasGemini) return;
     const google = createGoogleGenerativeAI({
       apiKey: process.env.GOOGLE_GENERATIVE_AI_API_KEY,
     });
-    const modelId = process.env.GEMINI_MODEL || "gemini-2.5-flash";
-    return { model: google(modelId), providerName: "gemini", modelId };
+    const modelId = process.env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+    entries.push({ model: google(modelId), providerName: "gemini", modelId });
+  };
+
+  if (preferred === "gemini") {
+    addGemini();
+    addGroq();
+  } else {
+    addGroq();
+    addGemini();
   }
 
-  throw new Error(
-    "No LLM API key configured. Set GOOGLE_GENERATIVE_AI_API_KEY or GROQ_API_KEY in .env"
-  );
+  if (entries.length === 0) {
+    throw new Error(
+      "No LLM API key configured. Set GOOGLE_GENERATIVE_AI_API_KEY or GROQ_API_KEY in .env"
+    );
+  }
+
+  return entries;
+}
+
+export function getGenieModel(): GenieModelEntry {
+  return getGenieModels()[0];
 }
