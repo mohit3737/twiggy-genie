@@ -1,3 +1,5 @@
+import uuid
+
 from fastapi.testclient import TestClient
 
 from app.main import app
@@ -44,10 +46,11 @@ def test_eval_token_creates_isolated_users():
 
 
 def test_auth_signup_login_and_cart_validation():
+    unique_email = f"mohit-{uuid.uuid4().hex[:8]}@twiggy.in"
     signup = client.post(
         "/api/auth/signup",
         json={
-            "email": "mohit@twiggy.in",
+            "email": unique_email,
             "name": "Mohit",
             "password": "secret123",
             "city": "Pune",
@@ -59,7 +62,7 @@ def test_auth_signup_login_and_cart_validation():
 
     login = client.post(
         "/api/auth/login",
-        json={"email": "mohit@twiggy.in", "password": "secret123"},
+        json={"email": unique_email, "password": "secret123"},
     )
     assert login.status_code == 200
 

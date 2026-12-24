@@ -11,6 +11,9 @@ from fastapi import Depends, FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from starlette.routing import Route
+
+from app.mcp_server import mcp_asgi_app
 
 from app.auth import (
     AUTH_COOKIE_NAME,
@@ -47,7 +50,9 @@ from app.seed import ensure_seeded
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     ensure_seeded()
-    yield
+    session_manager = mcp_asgi_app.create_session_manager()
+    async with session_manager.run():
+        yield
 
 
 app = FastAPI(title="Twiggy & Genie API", version="1.0.0", lifespan=lifespan)
@@ -468,3 +473,9 @@ def serve_group_page(code: str):
     if group_file.exists():
         return FileResponse(group_file)
     return {"message": f"Group {code}"}
+
+
+# Register exact /mcp Streamable HTTP ASGI endpoint (avoids trailing-slash 307 redirect)
+app.router.routes.append(
+    Route("/mcp", endpoint=mcp_asgi_app, methods=["GET", "POST", "DELETE"])
+)
